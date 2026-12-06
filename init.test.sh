@@ -243,11 +243,17 @@ test_application_published() (
   cd "$project"
   git add -A
   git commit --quiet --message 'Initial commit'
+  # Pushes go to a local repository whose history the push replaces
+  git init --quiet --bare "$tmp/hello-published-origin.git"
+  git -C "$tmp/upstream" push --quiet "$tmp/hello-published-origin.git" HEAD:main
+  git config --global url."$tmp/hello-published-origin.git".pushInsteadOf https://git.example.com/octo/hello-published.git
   # Forgejo (detected), application, published, no GitHub, no Gitea, no Tangled,
-  # no Zed, no VS Code, no Claude Code, no T3 Code
-  printf '%s\n' '' n y n n n n n n n | bash ./init.sh 'Hello Published' 'Says hello'
+  # no Zed, no VS Code, no Claude Code, no T3 Code, force push
+  printf '%s\n' '' n y n n n n n n n y | bash ./init.sh 'Hello Published' 'Says hello'
 
   assert_initialized com.example.git.octo hello-published test@example.com
+  assert_eq "$(git -C "$tmp/hello-published-origin.git" rev-parse main)" "$(git rev-parse HEAD)" 'pushed main'
+  assert_eq "$(git rev-parse --abbrev-ref 'main@{upstream}')" origin/main 'main upstream'
   assert_missing .claude .tangled t3.json
   [[ -f .agents/skills/template-sync/SKILL.md ]] || fail '.agents/skills is missing'
   assert_contains .forgejo/workflows/release.yaml \
