@@ -3,6 +3,12 @@
     ".envrc*": "shellscript"
   },
 
+  "files.readonlyInclude": {
+    "deps.json": true,
+    "flake.lock": true,
+    "gradle.lockfile": true
+  },
+
   "editor.semanticHighlighting.enabled": true,
 
   "explorer.fileNesting.patterns": {
