@@ -106,7 +106,7 @@
           default = pkgs.stdenv.mkDerivation (
             final: with pkgs.lib; {
               pname = "kotlin-template";
-              version = "0.11.0";
+              version = "0.12.0";
 
               src = fileset.toSource {
                 root = ./.;
