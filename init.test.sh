@@ -198,9 +198,11 @@ test_application() (
   git commit --quiet --message 'Initial commit'
   # The build sandbox has no /usr/bin/env for the shebang
   # GitHub (detected), application, unpublished, no Gitea, Forgejo mirror,
-  # Tangled mirror, Zed, VS Code, Claude Code, T3 Code
+  # Tangled mirror, Zed, VS Code, Claude Code, T3 Code, pi reviews with a custom
+  # model
   printf '%s\n' '' n n n y https://git.example.com/octo/hello-world \
-    y octo.example.com@knot.example.com:did:plc:abcdefghijklmnopqrstuvwx '' '' '' '' |
+    y octo.example.com@knot.example.com:did:plc:abcdefghijklmnopqrstuvwx '' '' '' '' \
+    '' claude-sonnet-5-5 |
     bash ./init.sh 'Hello World' "$description"
 
   assert_initialized com.github.octo hello-world test@example.com
@@ -225,6 +227,8 @@ test_application() (
   assert_contains .forgejo/renovate.jsonc \
     '"endpoint": "https://git.example.com/api/v1"' \
     '"repositories": ["octo/hello-world"]'
+  assert_contains .forgejo/workflows/review.yaml 'model: claude-sonnet-5-5'
+  [[ -f .forgejo/CODEOWNERS && -f .forgejo/prompts/review.md ]] || fail 'review files are missing'
   [[ -f src/main/kotlin/Main.kt && -d .zed && -d .vscode && -f t3.json ]] || fail 'application files are missing'
   assert_eq "$(git ls-files .claude)" .claude/skills 'tracked .claude files'
   assert_eq "$(readlink .claude/skills)" ../.agents/skills '.claude/skills target'
@@ -248,13 +252,14 @@ test_application_published() (
   git -C "$tmp/upstream" push --quiet "$tmp/hello-published-origin.git" HEAD:main
   git config --global url."$tmp/hello-published-origin.git".pushInsteadOf https://git.example.com/octo/hello-published.git
   # Forgejo (detected), application, published, no GitHub, no Gitea, no Tangled,
-  # no Zed, no VS Code, no Claude Code, no T3 Code, force push
-  printf '%s\n' '' n y n n n n n n n y | bash ./init.sh 'Hello Published' 'Says hello'
+  # no Zed, no VS Code, no Claude Code, no T3 Code, no pi reviews, force push
+  printf '%s\n' '' n y n n n n n n n n y | bash ./init.sh 'Hello Published' 'Says hello'
 
   assert_initialized com.example.git.octo hello-published test@example.com
   assert_eq "$(git -C "$tmp/hello-published-origin.git" rev-parse main)" "$(git rev-parse HEAD)" 'pushed main'
   assert_eq "$(git rev-parse --abbrev-ref 'main@{upstream}')" origin/main 'main upstream'
-  assert_missing .claude .tangled t3.json
+  assert_missing .claude .tangled t3.json \
+    .forgejo/workflows/review.yaml .forgejo/CODEOWNERS .forgejo/prompts
   [[ -f .agents/skills/template-sync/SKILL.md ]] || fail '.agents/skills is missing'
   assert_contains .forgejo/workflows/release.yaml \
     'PACKAGE_REGISTRY_TOKEN: ${{ secrets.PACKAGE_TOKEN }}' \
@@ -271,8 +276,8 @@ test_library() (
   # The template's author keeps their maintainer entry
   git config user.email Me@Trev.xyz
   # Forgejo (detected), library, no GitHub, no Gitea, Tangled mirror, no Zed, no
-  # VS Code, no Claude Code, no T3 Code
-  printf '%s\n' '' y n n y https://tangled.org/@octo.example.com/hello-lib n n n n |
+  # VS Code, no Claude Code, no T3 Code, pi reviews with the default model
+  printf '%s\n' '' y n n y https://tangled.org/@octo.example.com/hello-lib n n n n '' '' |
     bash init.sh 'Hello Lib' 'Says hello'
 
   assert_initialized com.example.git.octo hello-lib Me@Trev.xyz
@@ -352,6 +357,41 @@ test_gitea() (
   assert_contains .github/renovate.jsonc '"repositories": ["octo/hello-mirror"]'
   assert_contains .gitea/workflows/release.yaml 'PACKAGES: packages.x86_64-linux.default'
   assert_lacks .gitea/workflows/release.yaml CONTAINER_REGISTRY_PASSWORD DELETE_OLD_RELEASE_ARTIFACTS images.x86_64-linux appimages.x86_64-linux
+)
+
+test_configure_review() (
+  mkdir "$tmp/review"
+  cd "$tmp/review"
+  reset_forgejo() {
+    rm -rf .forgejo
+    cp -a "$template/.forgejo" .forgejo
+  }
+
+  # pi reviews with Claude Haiku by default
+  reset_forgejo
+  configure_review < <(printf '%s\n' '' '')
+  assert_contains .forgejo/workflows/review.yaml 'model: claude-haiku-5-5'
+  [[ -f .forgejo/CODEOWNERS && -f .forgejo/prompts/review.md ]] || fail 'review files are missing'
+
+  reset_forgejo
+  configure_review < <(printf '%s\n' y openai/gpt-5.5)
+  assert_contains .forgejo/workflows/review.yaml 'model: openai/gpt-5.5'
+  assert_lacks .forgejo/workflows/review.yaml claude-haiku-5-5
+
+  # Opting out removes only pi's review files
+  reset_forgejo
+  configure_review < <(printf '%s\n' n)
+  assert_missing .forgejo/workflows/review.yaml .forgejo/CODEOWNERS .forgejo/prompts
+  [[ -f .forgejo/workflows/check.yaml ]] || fail 'check.yaml is missing'
+
+  # Without Forgejo, nothing is asked
+  rm -rf .forgejo
+  configure_review </dev/null
+
+  # The model goes into YAML unquoted
+  reset_forgejo
+  assert_fails 'Model can only contain letters, digits, and . _ : / @ + -' \
+    configure_review < <(printf '%s\n' y 'claude: haiku')
 )
 
 # Runs the t3.json worktree setup script with a direnv stub that logs its calls.
@@ -441,7 +481,7 @@ chmod +x "$tmp/bin/nix"
 PATH=$tmp/bin:$PATH
 
 create_upstream
-for test in test_parse_remote test_check_tangled_remote test_slugify test_maven_group test_kotlin_package test_nix_string test_application test_application_published test_library test_library_github test_gitea test_t3_worktree_setup test_rollback; do
+for test in test_parse_remote test_check_tangled_remote test_slugify test_maven_group test_kotlin_package test_nix_string test_application test_application_published test_library test_library_github test_gitea test_configure_review test_t3_worktree_setup test_rollback; do
   "$test"
   printf 'ok: %s\n' "$test"
 done
