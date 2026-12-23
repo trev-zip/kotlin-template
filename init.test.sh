@@ -198,10 +198,10 @@ test_application() (
   git commit --quiet --message 'Initial commit'
   # The build sandbox has no /usr/bin/env for the shebang
   # GitHub (detected), application, unpublished, no Gitea, Forgejo mirror,
-  # Tangled mirror, Zed, VS Code, Claude Code, T3 Code, pi reviews with a custom
-  # model
+  # Tangled mirror, default check runners, Zed, VS Code, Claude Code, T3 Code,
+  # pi reviews with a custom model
   printf '%s\n' '' n n n y https://git.example.com/octo/hello-world \
-    y octo.example.com@knot.example.com:did:plc:abcdefghijklmnopqrstuvwx '' '' '' '' \
+    y octo.example.com@knot.example.com:did:plc:abcdefghijklmnopqrstuvwx '' '' '' '' '' '' '' \
     '' claude-sonnet-5-5 |
     bash ./init.sh 'Hello World' "$description"
 
@@ -227,6 +227,8 @@ test_application() (
   assert_contains .forgejo/renovate.jsonc \
     '"endpoint": "https://git.example.com/api/v1"' \
     '"repositories": ["octo/hello-world"]'
+  assert_eq "$(matrix_runners .github/workflows/check.yaml)" ubuntu-26.04 'GitHub check runners'
+  assert_eq "$(matrix_runners .forgejo/workflows/check.yaml)" ubuntu-26.04 'Forgejo check runners'
   assert_contains .forgejo/workflows/review.yaml 'model: claude-sonnet-5-5'
   [[ -f .forgejo/CODEOWNERS && -f .forgejo/prompts/review.md ]] || fail 'review files are missing'
   [[ -f src/main/kotlin/Main.kt && -d .zed && -d .vscode && -f t3.json ]] || fail 'application files are missing'
@@ -252,8 +254,9 @@ test_application_published() (
   git -C "$tmp/upstream" push --quiet "$tmp/hello-published-origin.git" HEAD:main
   git config --global url."$tmp/hello-published-origin.git".pushInsteadOf https://git.example.com/octo/hello-published.git
   # Forgejo (detected), application, published, no GitHub, no Gitea, no Tangled,
-  # no Zed, no VS Code, no Claude Code, no T3 Code, no pi reviews, force push
-  printf '%s\n' '' n y n n n n n n n n y | bash ./init.sh 'Hello Published' 'Says hello'
+  # default check runners, no Zed, no VS Code, no Claude Code, no T3 Code, no pi
+  # reviews, force push
+  printf '%s\n' '' n y n n n '' '' '' n n n n n y | bash ./init.sh 'Hello Published' 'Says hello'
 
   assert_initialized com.example.git.octo hello-published test@example.com
   assert_eq "$(git -C "$tmp/hello-published-origin.git" rev-parse main)" "$(git rev-parse HEAD)" 'pushed main'
@@ -275,9 +278,10 @@ test_library() (
   chmod -x init.sh
   # The template's author keeps their maintainer entry
   git config user.email Me@Trev.xyz
-  # Forgejo (detected), library, no GitHub, no Gitea, Tangled mirror, no Zed, no
-  # VS Code, no Claude Code, no T3 Code, pi reviews with the default model
-  printf '%s\n' '' y n n y https://tangled.org/@octo.example.com/hello-lib n n n n '' '' |
+  # Forgejo (detected), library, no GitHub, no Gitea, Tangled mirror, default
+  # check runners, no Zed, no VS Code, no Claude Code, no T3 Code, pi reviews
+  # with the default model
+  printf '%s\n' '' y n n y https://tangled.org/@octo.example.com/hello-lib '' '' '' n n n n '' '' |
     bash init.sh 'Hello Lib' 'Says hello'
 
   assert_initialized com.example.git.octo hello-lib Me@Trev.xyz
@@ -314,9 +318,9 @@ test_library_github() (
   cd "$project"
   git add -A
   git commit --quiet --message 'Initial commit'
-  # GitHub (detected), library, no Gitea, no Forgejo, no Tangled, no Zed, no VS
-  # Code, Claude Code, T3 Code
-  printf '%s\n' '' y n n n n n y y | bash ./init.sh 'Hello GitHub' 'Says hello'
+  # GitHub (detected), library, no Gitea, no Forgejo, no Tangled, default check
+  # runners, no Zed, no VS Code, Claude Code, T3 Code
+  printf '%s\n' '' y n n n '' '' '' n n y y | bash ./init.sh 'Hello GitHub' 'Says hello'
 
   assert_initialized com.github.octo hello-github test@example.com
   assert_missing .forgejo .gitea .tangled
@@ -335,9 +339,9 @@ test_gitea() (
   cd "$project"
   git add -A
   git commit --quiet --message 'Initial commit'
-  # Gitea, library, GitHub mirror, no Forgejo, no Tangled, no Zed, no VS Code,
-  # no Claude Code, no T3 Code
-  printf '%s\n' Gitea y y git@github.com:octo/hello-mirror.git n n n n n n | bash ./init.sh 'Hello Gitea' 'Says hello'
+  # Gitea, library, GitHub mirror, no Forgejo, no Tangled, default check
+  # runners, no Zed, no VS Code, no Claude Code, no T3 Code
+  printf '%s\n' Gitea y y git@github.com:octo/hello-mirror.git n n '' '' '' n n n n | bash ./init.sh 'Hello Gitea' 'Says hello'
 
   assert_initialized com.example.gitea.octo hello-gitea test@example.com
   assert_eq "$(git remote)" $'github\norigin' remotes
@@ -357,6 +361,44 @@ test_gitea() (
   assert_contains .github/renovate.jsonc '"repositories": ["octo/hello-mirror"]'
   assert_contains .gitea/workflows/release.yaml 'PACKAGES: packages.x86_64-linux.default'
   assert_lacks .gitea/workflows/release.yaml CONTAINER_REGISTRY_PASSWORD DELETE_OLD_RELEASE_ARTIFACTS images.x86_64-linux appimages.x86_64-linux
+)
+
+# Prints the runners in a check workflow's os matrix, on one line.
+matrix_runners() {
+  sed -n '/^        os:$/,/^    runs-on:/s/^ *- //p' "$1" | paste -sd ' '
+}
+
+test_configure_checks() (
+  mkdir "$tmp/checks"
+  cd "$tmp/checks"
+  run_checks() {
+    rm -rf .github .gitea .forgejo
+    cp -a "$template/.github" "$template/.gitea" "$template/.forgejo" .
+    configure_checks
+  }
+  assert_runners() {
+    local expected=$1 forge
+    for forge in github gitea forgejo; do
+      assert_eq "$(matrix_runners ".$forge/workflows/check.yaml")" "$expected" "$forge check runners"
+      assert_lacks ".$forge/workflows/check.yaml" '# - '
+    done
+  }
+
+  # Checks run on ubuntu-26.04 by default
+  run_checks < <(printf '%s\n' '' '' '')
+  assert_runners ubuntu-26.04
+
+  # Choosing macos-26 also uncomments it on GitHub
+  run_checks < <(printf '%s\n' y y y)
+  assert_runners 'ubuntu-26.04 ubuntu-26.04-arm macos-26'
+  run_checks < <(printf '%s\n' n n yes)
+  assert_runners macos-26
+
+  run_checks < <(printf '%s\n' no Y '')
+  assert_runners ubuntu-26.04-arm
+
+  assert_fails 'Checks must run on at least one runner.' \
+    run_checks < <(printf '%s\n' n '' '')
 )
 
 test_configure_review() (
@@ -481,7 +523,7 @@ chmod +x "$tmp/bin/nix"
 PATH=$tmp/bin:$PATH
 
 create_upstream
-for test in test_parse_remote test_check_tangled_remote test_slugify test_maven_group test_kotlin_package test_nix_string test_application test_application_published test_library test_library_github test_gitea test_configure_review test_t3_worktree_setup test_rollback; do
+for test in test_parse_remote test_check_tangled_remote test_slugify test_maven_group test_kotlin_package test_nix_string test_application test_application_published test_library test_library_github test_gitea test_configure_checks test_configure_review test_t3_worktree_setup test_rollback; do
   "$test"
   printf 'ok: %s\n' "$test"
 done
